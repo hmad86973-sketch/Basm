@@ -1,0 +1,50 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isTeacher() {
+      return signedIn() && exists(/databases/$(database)/documents/teachers/$(request.auth.uid));
+    }
+    function isParentOf(nid) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/parents/$(request.auth.uid))
+        && nid in get(/databases/$(database)/documents/parents/$(request.auth.uid)).data.nids;
+    }
+
+    // المعلم: يُنشأ حسابه فقط إذا أرسل رمز المعلمين الصحيح (غيّر الرمز هنا عند الحاجة)
+    match /teachers/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.code == '147199';
+    }
+
+    // ربط ولي الأمر بالرقم الوطني لابنه
+    match /parents/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow read: if isTeacher();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.nids is list && request.resource.data.nids.size() <= 10;
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // إعدادات المركز
+    match /config/center {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+    }
+
+    // بيانات الطلاب: المعلم يقرأ ويكتب الكل، ولي الأمر يقرأ بيانات ابنه فقط
+    match /{coll}/{id} {
+      allow read: if coll in ['children','assessments','plans','sessions','notes','dassess','services','eplans','bplans'] && (isTeacher() || isParentOf(resource.data.nid));
+      allow write: if coll in ['children','assessments','plans','sessions','notes','dassess','services','eplans','bplans'] && isTeacher();
+    }
+
+    // رسائل الأهل
+    match /messages/{id} {
+      allow read: if isTeacher() || (signedIn() && resource.data.parentUid == request.auth.uid);
+      allow create: if isTeacher() || (signedIn() && request.resource.data.parentUid == request.auth.uid
+        && isParentOf(request.resource.data.nid));
+      allow update, delete: if isTeacher();
+    }
+  }
+}
